@@ -164,18 +164,49 @@ bool readSensorData(float &temp, float &humidity)
   return true;
 }
 
+uint8_t lipoVoltsToPercent(float volts)
+{
+  constexpr uint8_t numPoints = 16;
+  constexpr float voltsTable[numPoints] = {3.20f, 3.35f, 3.45f, 3.54f, 3.66f, 3.72f, 3.73f, 3.75f,
+                                           3.78f, 3.80f, 3.84f, 3.86f, 3.89f, 3.92f, 3.98f, 4.05f};
+  constexpr float percentTable[numPoints] = {0.0f, 1.8f, 3.3f, 5.0f, 10.0f, 20.0f, 25.0f, 30.0f,
+                                             40.0f, 50.0f, 60.0f, 70.0f, 75.0f, 80.0f, 90.0f, 100.0f};
+
+  if (volts <= voltsTable[0])
+    return 0;
+  if (volts >= voltsTable[numPoints - 1])
+    return 100;
+  for (uint8_t i = 0; i < numPoints - 1; ++i)
+  {
+    if (volts <= voltsTable[i + 1])
+    {
+      float fraction = (volts - voltsTable[i]) / (voltsTable[i + 1] - voltsTable[i]);
+      return static_cast<uint8_t>(percentTable[i] + fraction * (percentTable[i + 1] - percentTable[i]) + 0.5f);
+    }
+  }
+  return 100;
+}
+
 int readBatteryPercent()
 {
+  analogReadResolution(12);
   analogSetPinAttenuation(BATTERY_PIN, ADC_11db);
-  const int32_t dividerMillivolts = analogReadMilliVolts(BATTERY_PIN);
-  if (dividerMillivolts <= 0)
+  (void)analogReadMilliVolts(BATTERY_PIN);
+  uint32_t totalMillivolts = 0;
+  for (uint8_t i = 0; i < 8; ++i)
   {
-    Serial.println("ERROR: Battery voltage measurement failed or divider is disconnected");
-    return -1;
+    const int32_t sample = analogReadMilliVolts(BATTERY_PIN);
+    if (sample <= 0)
+    {
+      Serial.println("ERROR: Battery voltage measurement failed or divider is disconnected");
+      return -1;
+    }
+    totalMillivolts += sample;
+    delayMicroseconds(200);
   }
-  const int batteryMillivolts = dividerMillivolts * 2;
-  const int percent = constrain((batteryMillivolts - 3000) * 100 / 1200, 0, 100);
-  Serial.printf("Battery: %d mV (%d%%, estimated)\n", batteryMillivolts, percent);
+  const float batteryVolts = (totalMillivolts / 8.0f) * 2.0f / 1000.0f;
+  const int percent = lipoVoltsToPercent(batteryVolts);
+  Serial.printf("Battery: %.3f V (%d%%, estimated)\n", batteryVolts, percent);
   return percent;
 }
 

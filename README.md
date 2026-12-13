@@ -108,10 +108,11 @@ The bar is limited to the displayed scale range. On a timer wake in temperature
 mode, the display refreshes only if the bar's temperature has changed by at
 least 2°F since the last temperature refresh. Cold boots and button wakes always
 refresh, as do timer wakes in humidity mode. Each refresh updates the full screen.
-Battery percentage is sampled only when the screen refreshes. It is an
-approximate linear estimate for a single-cell LiPo, clamped to 0% at 3.0 V and
-100% at 4.2 V; charging, load and ADC/divider tolerances affect accuracy. `BAT --%`
-indicates that no usable voltage was measured.
+Battery percentage is sampled only when the screen refreshes. Eight calibrated
+ADC readings are averaged and converted using the interpolated LiPo curve from
+[TemperatureNodes](https://github.com/Zinfandel22/TemperatureNodes), clamped to
+0% at 3.20 V and 100% at 4.05 V. Charging, load and ADC/divider tolerances affect
+accuracy. `BAT --%` indicates that no usable voltage was measured.
 
 ## Power Optimization
 
