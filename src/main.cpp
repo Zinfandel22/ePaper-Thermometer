@@ -91,37 +91,45 @@ void setup()
   float humidity = 0.0f;
   const bool readingOk = readSensorData(tempC, humidity);
 
-  Serial.printf("Temperature: %.2f°C\n", tempC);
-  Serial.printf("Humidity: %.2f%%\n", humidity);
-
-  float displayTempF = constrain(tempC * 9.0f / 5.0f + 32.0f, tempScaleMinF, tempScaleMaxF);
-  bool skipRefresh = !showHumidity && timerWake && !buttonWake &&
-                     hasDisplayedTemperature &&
-                     fabsf(displayTempF - lastDisplayedTempF) < 2.0f;
-
-  if (skipRefresh)
+  if (!readingOk)
   {
-    Serial.println("Skipping display refresh: temperature changed by less than 2 F");
+    hasDisplayedTemperature = false;
+    Serial.println("Skipping display refresh: sensor reading unavailable");
   }
   else
   {
-    const int batteryPercent = readBatteryPercent();
-    SPI.begin(CLK_PIN, -1, DIN_PIN, CS_PIN);
-    display.init(115200, true, 2, false);
-    display.setRotation(0); // Portrait, with the display connector at the bottom
+    Serial.printf("Temperature: %.2f°C\n", tempC);
+    Serial.printf("Humidity: %.2f%%\n", humidity);
 
-    if (showHumidity)
+    float displayTempF = constrain(tempC * 9.0f / 5.0f + 32.0f, tempScaleMinF, tempScaleMaxF);
+    bool skipRefresh = !showHumidity && timerWake && !buttonWake &&
+                       hasDisplayedTemperature &&
+                       fabsf(displayTempF - lastDisplayedTempF) < 2.0f;
+
+    if (skipRefresh)
     {
-      drawHumidityDisplay(humidity, batteryPercent);
+      Serial.println("Skipping display refresh: temperature changed by less than 2 F");
     }
     else
     {
-      drawTemperatureDisplay(tempC, batteryPercent);
-      lastDisplayedTempF = displayTempF;
-      hasDisplayedTemperature = true;
-    }
+      const int batteryPercent = readBatteryPercent();
+      SPI.begin(CLK_PIN, -1, DIN_PIN, CS_PIN);
+      display.init(115200, true, 2, false);
+      display.setRotation(0); // Portrait, with the display connector at the bottom
 
-    display.hibernate();
+      if (showHumidity)
+      {
+        drawHumidityDisplay(humidity, batteryPercent);
+      }
+      else
+      {
+        drawTemperatureDisplay(tempC, batteryPercent);
+        lastDisplayedTempF = displayTempF;
+        hasDisplayedTemperature = true;
+      }
+
+      display.hibernate();
+    }
   }
 
   // Configure deep sleep
