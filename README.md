@@ -49,7 +49,7 @@ Button:
   Other side → GND
 
 Battery monitor (2:1 divider):
-  BAT+ → resistor → D0 (GPIO1) → equal-value resistor → BAT−/GND
+  BAT+ → resistor (330k) → D0 (GPIO1) → resistor (330k) → BAT−/GND
   2x 330k Ohm
 ```
 
