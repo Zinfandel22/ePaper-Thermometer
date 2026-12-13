@@ -111,8 +111,7 @@ refresh when the sensor reading is valid, as do timer wakes in humidity mode.
 On a sensor failure, the existing display is retained and the next valid reading
 refreshes it. Each refresh updates the full screen.
 Battery percentage is sampled only when the screen refreshes. Eight calibrated
-ADC readings are averaged and converted using the interpolated LiPo curve from
-[TemperatureNodes](https://github.com/Zinfandel22/TemperatureNodes), clamped to
+ADC readings are averaged and converted using an interpolated LiPo curve, clamped to
 0% at 3.20 V and 100% at 4.05 V. Charging, load and ADC/divider tolerances affect
 accuracy. `BAT --%` indicates that no usable voltage was measured.
 
@@ -242,12 +241,11 @@ Partial update available but not used to avoid complexity.
 
 ### Future Enhancements
 
-- [ ] Partial display updates (faster refresh)
+- [ ] Partial display updates (faster refresh) Needs 2 Color ePaper
 - [ ] WiFi sync to NTP for clock display
-- [ ] Data logging to SPIFFS or SD card
-- [ ] Multiple custom scales (medical, industrial)
+- [ ] Data logging to SPIFFS or SD card (Min/Max)
+- [ ] Multiple custom scales (Temp and Humidity on same screen, medical, industrial)
 - [ ] LED indicator for low battery
-- [ ] Bluetooth connectivity (optional)
 
 ## References
 
@@ -262,4 +260,4 @@ MIT License
 
 ## Author
 
-Copilot
+Dave WIlliams with Copilot
