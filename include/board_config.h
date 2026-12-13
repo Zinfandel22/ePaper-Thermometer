@@ -9,16 +9,16 @@
 #include <driver/gpio.h>
 
 // XIAO ESP32S3 Pin Mapping
-// D0 = GPIO1
+// D0 = GPIO1 (battery divider)
 // D1 = GPIO2
 // D2 = GPIO3
 // D3 = GPIO4
 // D4 = GPIO5 (SDA)
 // D5 = GPIO6 (SCL)
-// D6 = GPIO44 (not used)
+// D6 = GPIO43 (not used)
 // D7 = GPIO44 (CS for SPI)
 // D8 = GPIO7 (CLK for SPI)
-// D9 = GPIO8 (not used)
+// D9 = GPIO8 (button)
 // D10 = GPIO9 (DIN/MOSI for SPI)
 
 // I2C Configuration (SHT40 Sensor)
@@ -36,8 +36,9 @@
 #define EPAPER_RST_PIN GPIO_NUM_3 // D2: Reset
 #define EPAPER_BUSY_PIN GPIO_NUM_2 // D1: Busy
 
-// Wake Button
-#define BUTTON_WAKE_PIN GPIO_NUM_1 // D0: RTC-capable GPIO for wake interrupt
+// Battery divider and wake button
+#define BATTERY_ADC_PIN GPIO_NUM_1  // D0: divider midpoint
+#define BUTTON_WAKE_PIN GPIO_NUM_8 // D9: RTC-capable GPIO for wake interrupt
 
 // Deep Sleep Configuration
 #define SLEEP_INTERVAL_SEC (15 * 60) // 15 minutes in seconds

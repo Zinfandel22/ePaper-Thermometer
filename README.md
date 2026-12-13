@@ -10,6 +10,7 @@ A battery-powered vertical thermometer with optional hygrometer display, using a
 - **Dual-scale temperature display** (°F on left, °C on right)
 - **High-precision SHT40 sensor** for temperature and humidity
 - **Persistent display mode** via RTC memory across sleep cycles
+- **Estimated battery percentage** from a 2:1 voltage divider
 - **e-Paper hibernation** between refresh cycles
 - **Vertical orientation** optimized for traditional thermometer layout
 
@@ -19,8 +20,9 @@ A battery-powered vertical thermometer with optional hygrometer display, using a
 |-----------|-------|-----------|------|
 | **MCU** | Seeed XIAO ESP32S3 | — | — |
 | **Sensor** | SHT40 | I2C | D4 (SDA), D5 (SCL) |
-| **Display** | 2.9" e-Paper 296×128 | SPI | D1 (BUSY), D2 (RST), D3 (DC), D7 (CS), D8 (CLK), D10 (DIN) |
-| **Button** | Momentary switch | GPIO (RTC) | D0 (GPIO1) → GND |
+| **Display** | WeAct 2.9" red/black/white e-Paper 296×128 | SPI | D1 (BUSY), D2 (RST), D3 (DC), D7 (CS), D8 (CLK), D10 (DIN) |
+| **Button** | Momentary switch | GPIO (RTC) | D9 (GPIO8) → GND |
+| **Battery monitor** | Equal-resistor voltage divider | ADC | D0 (GPIO1) |
 | **Power** | 3.7V LiPo | — | BAT+, BAT— |
 
 ### Pin Connections
@@ -43,15 +45,22 @@ E-Paper Display (SPI):
   DIN → D10 (GPIO9)
 
 Button:
-  One side → D0 (GPIO1)
+  One side → D9 (GPIO8)
   Other side → GND
+
+Battery monitor (2:1 divider):
+  BAT+ → resistor → D0 (GPIO1) → equal-value resistor → BAT−/GND
 ```
+
+Move the button from D0 to D9 before installing the divider. Never connect BAT+
+directly to D0. The divider continuously draws current; its resistance and any
+filter capacitor affect battery life and measurement accuracy.
 
 ## Software Architecture
 
 ### Main Flow
 
-1. **Boot/Wake**: Check wake cause via `esp_sleep_get_wakeup_cause()`
+1. **Boot/Wake**: Check wake causes via `esp_sleep_get_wakeup_causes()`
    - `ESP_SLEEP_WAKEUP_EXT0` (button): Toggle `showHumidity` flag
    - `ESP_SLEEP_WAKEUP_TIMER` (15 min): Maintain current display mode
    - Cold boot: Default to temperature display
@@ -62,7 +71,7 @@ Button:
 
 4. **Sleep Configuration**:
    - Configure RTC GPIO pull-up on button pin
-   - Enable EXT0 wake on GPIO1 (active-low)
+   - Enable EXT0 wake on GPIO8 (active-low)
    - Enable timer wake (15 minutes = 900 seconds)
    - Enter deep sleep
 
@@ -75,27 +84,34 @@ Button:
 ### Libraries Used
 
 - **Adafruit_SHT4x**: SHT40 sensor driver (1-wire, high precision)
-- **GxEPD2**: Universal e-paper display driver (supports 3-color displays)
+- **GxEPD2**: E-paper display driver (`GxEPD2_290_C90c` for the WeAct three-color panel)
 - **Arduino core**: Built-in Wire (I2C), GPIO, deep sleep APIs
 
 ## Display Modes
 
 ### Temperature Mode (Default)
 
-- **Left side**: Fahrenheit scale (32–104°F)
-  - Tick marks at 32°F, 68°F, 104°F
-  - Vertical bar indicator
-- **Right side**: Celsius scale (0–40°C)
-  - Tick marks at 0°C, 20°C, 40°C
-  - Vertical bar indicator
-- **Central display**: Current temperature in both scales
+- **Left side**: Fahrenheit scale (0–120°F), labeled every 20°F, with
+  intermediate 10°F and 2°F divisions
+- **Right side**: Celsius labels at 0°C, 20°C and 40°C, with intermediate
+  10°C and 2°C divisions across the visible Fahrenheit range
+- **Column headings**: F and C identify the units for the larger scale labels
+- **Central display**: Red bar showing the temperature on both scales
 
 ### Humidity Mode (Button Toggle)
 
-- **Central scale**: 0–100% relative humidity
-  - Tick marks at 0%, 50%, 100%
-  - Vertical bar indicator (black fill)
-- **Display**: Current humidity percentage
+- **Both sides**: 0–100% relative humidity scales
+  - Labels every 20%, with intermediate 10% and 2% divisions
+  - Red bar showing the humidity
+
+The bar is limited to the displayed scale range. On a timer wake in temperature
+mode, the display refreshes only if the bar's temperature has changed by at
+least 2°F since the last temperature refresh. Cold boots and button wakes always
+refresh, as do timer wakes in humidity mode. Each refresh updates the full screen.
+Battery percentage is sampled only when the screen refreshes. It is an
+approximate linear estimate for a single-cell LiPo, clamped to 0% at 3.0 V and
+100% at 4.2 V; charging, load and ADC/divider tolerances affect accuracy. `BAT --%`
+indicates that no usable voltage was measured.
 
 ## Power Optimization
 
@@ -147,6 +163,11 @@ pio run -e seeed_xiao_esp32s3 -t upload --upload-port COM3
 pio device monitor
 ```
 
+Open the monitor at 115200 baud and press RESET on the XIAO to see startup
+messages. When a USB host is detected, the firmware waits up to three seconds
+for the monitor; it does not wait on battery-only starts. USB serial may
+disconnect during deep sleep and require the monitor to be reopened.
+
 Output example:
 ```
 === E-Paper Thermometer/Hygrometer Starting ===
@@ -158,6 +179,13 @@ Entering deep sleep for 15 minutes...
 ```
 
 ## Troubleshooting
+
+### No Serial Output
+
+- Use a USB data cable and select the XIAO's serial port in PlatformIO.
+- Open the monitor at 115200 baud, then press RESET.
+- If the board has already entered deep sleep, wake or reset it and reopen the
+  monitor if the USB serial port disconnects.
 
 ### Sensor Not Detected
 
@@ -174,7 +202,8 @@ ERROR: Could not find SHT40 sensor!
 
 **Check:**
 - SPI wiring (CLK, DIN, CS, DC, RST, BUSY)
-- Reset sequence (should see "firstPage" in serial output)
+- Display is the WeAct red/black/white 2.9-inch model and is set to 4-line SPI
+- Serial output for `Busy Timeout!`, which can indicate a BUSY wiring or display communication problem
 - Display power (3V3 rail)
 
 ### Battery Not Lasting
@@ -188,7 +217,7 @@ ERROR: Could not find SHT40 sensor!
 ### Button Not Waking
 
 **Check:**
-- GPIO1 continuity to GND when pressed
+- GPIO8 continuity to GND when pressed
 - RTC GPIO configuration enabled (should be automatic)
 - Try longer button press (~1 second)
 

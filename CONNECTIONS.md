@@ -21,7 +21,7 @@ A **battery-powered, low-power e-paper thermometer** with optional hygrometer di
 |-----------|-------|-----------|-----|
 | **MCU** | Seeed XIAO ESP32S3 | — | 1 |
 | **Sensor** | SHT40 (I2C) | I2C | 1 |
-| **Display** | 2.9" e-Paper 296×128 | SPI | 1 |
+| **Display** | WeAct 2.9" red/black/white e-Paper 296×128 | SPI | 1 |
 | **Button** | Momentary Switch | GPIO (RTC) | 1 |
 | **Power** | 3.7V LiPo Battery | — | 1 |
 
@@ -66,7 +66,7 @@ SHT40 Module
 
 ### **2. E-Paper Display (SPI) - 6 Pins + Power**
 ```
-2.9" E-Paper Display (296×128)
+WeAct 2.9" red/black/white E-Paper Display (296×128, 4-line SPI)
 ├─ VCC      → XIAO 3V3 (3.3V power)
 ├─ GND      → XIAO GND (ground)
 ├─ BUSY     → XIAO D1 (GPIO2)   [busy signal]
@@ -80,10 +80,10 @@ SHT40 Module
 ### **3. Button (Wake Interrupt) - 2 Pins**
 ```
 Momentary Push Button
-├─ One side → XIAO D0 (GPIO1)  [RTC-capable GPIO]
+├─ One side → XIAO D9 (GPIO8)  [RTC-capable GPIO]
 └─ Other side → XIAO GND       [ground]
    
-   [Push button pulls GPIO1 low when pressed]
+   [Push button pulls GPIO8 low when pressed]
 ```
 
 ### **4. Battery - 2 Pins**
@@ -92,8 +92,13 @@ Momentary Push Button
 ├─ Positive → XIAO BAT+ (charging pad)
 └─ Negative → XIAO BAT-  (charging pad)
 
+Battery voltage monitor:
+BAT+ → resistor → D0 (GPIO1) → equal-value resistor → BAT-/GND
+
    [Optional: Charge via USB-C on XIAO]
 ```
+Move the button to D9 before connecting the divider. Never connect BAT+ directly
+to D0. The divider continuously draws current, depending on resistor values.
 
 ---
 
@@ -113,10 +118,11 @@ Momentary Push Button
 | | CS | D7 (GPIO44) | Chip Select |
 | | CLK | D8 (GPIO7) | SPI Clock |
 | | DIN | D10 (GPIO9) | SPI MOSI |
-| **Button** | — | D0 (GPIO1) | Wake Interrupt |
+| **Button** | — | D9 (GPIO8) | Wake Interrupt |
 | | — | GND | Ground |
 | **Battery** | — | BAT+ | +3.7V |
 | | — | BAT- | Ground |
+| | Divider midpoint | D0 (GPIO1) | Battery voltage ADC |
 
 ---
 
@@ -146,45 +152,34 @@ Battery (3.7V LiPo):
 
 ### **Temperature Mode (Default)**
 ```
-┌──────────────────────────────┐
-│      TEMPERATURE              │
-│                              │
-│    72.5°F    |    22.5°C     │
-│              |               │
-│  32°F ───    |    ───  0°C   │
-│        │     │     │         │
-│        │  ▓▓▓│     │         │
-│        │  ▓▓▓│     │         │
-│  68°F ───    |    ───  20°C  │
-│        │     │     │         │
-│        │     │     │         │
-│        │     │     │         │
-│ 104°F ───    |    ───  40°C  │
-│              |               │
-└──────────────────────────────┘
-  Left: °F Scale    Center Bar
-  Right: °C Scale
+┌─────────────────────┐
+│     TEMPERATURE     │
+│   F              C  │
+│  120 ─    │         │
+│  100 ─    │    ─ 40 │
+│   80 ─    │         │
+│   60 ─   ▓▓▓   ─ 20 │
+│   40 ─   ▓▓▓        │
+│   20 ─   ▓▓▓   ─  0 │
+│    0 ─   ▓▓▓        │
+└─────────────────────┘
+ Left: °F        Right: °C
+ (Celsius ticks shown approximately)
 ```
 
 ### **Humidity Mode (Button Toggle)**
 ```
-┌──────────────────────────────┐
-│        HUMIDITY               │
-│                              │
-│           42.3%              │
-│                              │
-│    0% ────────               │
-│        │                     │
-│        │                     │
-│    50% ────▓▓▓               │
-│        │   ▓▓▓               │
-│        │   ▓▓▓               │
-│        │                     │
-│   100% ────────               │
-│                              │
-└──────────────────────────────┘
-  Center: 0-100% RH scale
-  Bar indicates current humidity
+┌─────────────────────┐
+│      HUMIDITY       │
+│   %              %  │
+│  100 ─    │    ─ 100│
+│           │         │
+│   60 ─    │    ─  60│
+│   40 ─   ▓▓▓   ─  40│
+│          ▓▓▓        │
+│    0 ─   ▓▓▓   ─   0│
+└─────────────────────┘
+  Red bar shows humidity
 ```
 
 ---
@@ -209,7 +204,7 @@ Battery (3.7V LiPo):
 Boot/Wake
     ↓
 Check Wake Cause
-    ├─ GPIO1 Button (EXT0) → Toggle showHumidity flag
+    ├─ GPIO8 Button (EXT0) → Toggle showHumidity flag
     └─ Timer (15 min) → Keep current mode
     ↓
 Initialize I2C + SPI
@@ -225,7 +220,7 @@ Render Display
 E-Paper Hibernation
     ↓
 Configure RTC GPIO + Deep Sleep
-    ├─ GPIO1 wake on button press
+    ├─ GPIO8 wake on button press
     └─ Timer wake every 15 minutes
     ↓
 esp_deep_sleep_start()
@@ -239,7 +234,7 @@ esp_deep_sleep_start()
 
 | XIAO Pin | GPIO # | Function | Purpose |
 |----------|--------|----------|---------|
-| D0 | GPIO1 | Input (RTC) | Button interrupt |
+| D0 | GPIO1 | ADC | Battery divider midpoint |
 | D1 | GPIO2 | Output (SPI) | Display BUSY |
 | D2 | GPIO3 | Output (SPI) | Display RST |
 | D3 | GPIO4 | Output (SPI) | Display DC |
@@ -247,15 +242,16 @@ esp_deep_sleep_start()
 | D5 | GPIO6 | I2C (SCL) | Sensor clock |
 | D7 | GPIO44 | Output (SPI) | Display CS |
 | D8 | GPIO7 | Output (SPI) | Display CLK |
+| D9 | GPIO8 | Input (RTC) | Button interrupt |
 | D10 | GPIO9 | Output (SPI) | Display DIN |
 
 ---
 
 ## Assembly Notes
 
-1. **Button Placement**: Mount D0-to-GND button in an accessible location (e.g., top of enclosure)
+1. **Button Placement**: Mount D9-to-GND button in an accessible location (e.g., top of enclosure)
 2. **I2C Pull-ups**: SHT40 bus may need 4.7kΩ pull-up resistors if sensor doesn't work
-3. **Display Orientation**: Set `setRotation(1)` or `setRotation(3)` for vertical layout
+3. **Display Orientation**: `setRotation(0)` uses portrait orientation with the connector at the bottom; use `setRotation(2)` for the opposite orientation
 4. **Enclosure**: Design around 296×128 display dimensions (68.5mm × 29mm)
 5. **Antenna Clearance**: Keep WiFi antenna area free (not applicable here—no WiFi)
 

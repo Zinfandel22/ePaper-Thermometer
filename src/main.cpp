@@ -1,9 +1,9 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SHT4x.h>
-#include <GxEPD2_BW.h>
-#include <Fonts/FreeSerif18pt7b.h>
-#include <Fonts/FreeSerif12pt7b.h>
+#include <GxEPD2_3C.h>
+#include <Fonts/FreeMonoBold9pt7b.h>
+#include <math.h>
 #include <esp_sleep.h>
 #include <esp_attr.h>
 #include <driver/gpio.h>
@@ -11,268 +11,323 @@
 
 // RTC memory persists across deep sleep cycles (high power draw during normal operation)
 RTC_DATA_ATTR bool showHumidity = false;
+RTC_DATA_ATTR bool hasDisplayedTemperature = false;
+RTC_DATA_ATTR float lastDisplayedTempF = 0.0f;
 
 // Pin definitions
-#define BUTTON_PIN GPIO_NUM_1    // D0: RTC-capable GPIO for wake interrupt
-#define SDA_PIN GPIO_NUM_5       // D4: I2C data (SHT40)
-#define SCL_PIN GPIO_NUM_6       // D5: I2C clock (SHT40)
-#define BUSY_PIN GPIO_NUM_2      // D1: e-Paper busy
-#define RST_PIN GPIO_NUM_3       // D2: e-Paper reset
-#define DC_PIN GPIO_NUM_4        // D3: e-Paper data/command
-#define CS_PIN GPIO_NUM_44       // D7: e-Paper chip select
-#define CLK_PIN GPIO_NUM_7       // D8: e-Paper clock
-#define DIN_PIN GPIO_NUM_9       // D10: e-Paper MOSI
+#define BATTERY_PIN GPIO_NUM_1 // D0: battery divider midpoint
+#define BUTTON_PIN GPIO_NUM_8 // D9: RTC-capable GPIO for wake interrupt
+#define SDA_PIN GPIO_NUM_5    // D4: I2C data (SHT40)
+#define SCL_PIN GPIO_NUM_6    // D5: I2C clock (SHT40)
+#define BUSY_PIN GPIO_NUM_2   // D1: e-Paper busy
+#define RST_PIN GPIO_NUM_3    // D2: e-Paper reset
+#define DC_PIN GPIO_NUM_4     // D3: e-Paper data/command
+#define CS_PIN GPIO_NUM_44    // D7: e-Paper chip select
+#define CLK_PIN GPIO_NUM_7    // D8: e-Paper clock
+#define DIN_PIN GPIO_NUM_9    // D10: e-Paper MOSI
+
+constexpr float tempScaleMinF = 0.0f;
+constexpr float tempScaleMaxF = 120.0f;
+bool sensorOk = false;
 
 // Display and sensor objects
-// Using GxEPD2_290 for 2.9" black/white e-paper
-GxEPD2_BW<GxEPD2_290, GxEPD2_290::HEIGHT> display(
-    GxEPD2_290(CS_PIN, DC_PIN, RST_PIN, BUSY_PIN));
+// WeAct 2.9" red/black/white e-paper, SSD1680 controller
+GxEPD2_3C<GxEPD2_290_C90c, GxEPD2_290_C90c::HEIGHT> display(
+    GxEPD2_290_C90c(CS_PIN, DC_PIN, RST_PIN, BUSY_PIN));
 SHT4x sht4;
 
 // Forward declarations
 void initSensor();
-void readSensorData(float &temp, float &humidity);
-void drawTemperatureDisplay(float tempC);
-void drawHumidityDisplay(float humidity);
+bool readSensorData(float &temp, float &humidity);
+int readBatteryPercent();
+void drawCenteredText(const char *text, int16_t y);
+void drawScaleBar(float value, float minimum, float maximum);
+void drawTemperatureDisplay(float tempC, int batteryPercent);
+void drawHumidityDisplay(float humidity, int batteryPercent);
 void setupSleep();
 void handleButtonWake();
 
-void setup() {
+void setup()
+{
   Serial.begin(115200);
   delay(100);
-  
+  if (Serial.isPlugged())
+  {
+    const unsigned long waitStart = millis();
+    while (!Serial && millis() - waitStart < 3000)
+    {
+      delay(10);
+    }
+  }
+
   Serial.println("\n\n=== E-Paper Thermometer/Hygrometer Starting ===");
-  
+
   // Initialize I2C and sensor
   Wire.begin(SDA_PIN, SCL_PIN);
   initSensor();
-  
-  // Initialize e-paper display
-  display.init(115200, true, 2, false);
-  display.setRotation(1); // Rotate to vertical orientation
-  
+
   // Check wake-up cause
-  esp_sleep_wakeup_cause_t wakeup_cause = esp_sleep_get_wakeup_cause();
-  
-  if (wakeup_cause == ESP_SLEEP_WAKEUP_EXT0) {
+  uint32_t wakeup_causes = esp_sleep_get_wakeup_causes();
+  bool buttonWake = wakeup_causes & (1UL << ESP_SLEEP_WAKEUP_EXT0);
+  bool timerWake = wakeup_causes & (1UL << ESP_SLEEP_WAKEUP_TIMER);
+
+  if (buttonWake)
+  {
     Serial.println("Woke up by button press");
     showHumidity = !showHumidity;
     Serial.printf("Toggle display mode: %s\n", showHumidity ? "Humidity" : "Temperature");
-  } else if (wakeup_cause == ESP_SLEEP_WAKEUP_TIMER) {
+  }
+  else if (timerWake)
+  {
     Serial.println("Woke up by timer (15 min interval)");
-  } else {
+  }
+  else
+  {
     Serial.println("Cold boot or unknown wake cause");
   }
-  
+
   // Read sensor data
   float tempC = 0.0f;
   float humidity = 0.0f;
-  readSensorData(tempC, humidity);
-  
+  const bool readingOk = readSensorData(tempC, humidity);
+
   Serial.printf("Temperature: %.2f°C\n", tempC);
   Serial.printf("Humidity: %.2f%%\n", humidity);
-  
-  // Update display based on mode
-  if (showHumidity) {
-    drawHumidityDisplay(humidity);
-  } else {
-    drawTemperatureDisplay(tempC);
+
+  float displayTempF = constrain(tempC * 9.0f / 5.0f + 32.0f, tempScaleMinF, tempScaleMaxF);
+  bool skipRefresh = !showHumidity && timerWake && !buttonWake &&
+                     hasDisplayedTemperature &&
+                     fabsf(displayTempF - lastDisplayedTempF) < 2.0f;
+
+  if (skipRefresh)
+  {
+    Serial.println("Skipping display refresh: temperature changed by less than 2 F");
   }
-  
-  // Put display into hibernate mode (lowest power state)
-  display.hibernate();
-  
+  else
+  {
+    const int batteryPercent = readBatteryPercent();
+    SPI.begin(CLK_PIN, -1, DIN_PIN, CS_PIN);
+    display.init(115200, true, 2, false);
+    display.setRotation(0); // Portrait, with the display connector at the bottom
+
+    if (showHumidity)
+    {
+      drawHumidityDisplay(humidity, batteryPercent);
+    }
+    else
+    {
+      drawTemperatureDisplay(tempC, batteryPercent);
+      lastDisplayedTempF = displayTempF;
+      hasDisplayedTemperature = true;
+    }
+
+    display.hibernate();
+  }
+
   // Configure deep sleep
   setupSleep();
-  
+
   // Enter deep sleep
   Serial.println("Entering deep sleep for 15 minutes...");
   delay(100);
   esp_deep_sleep_start();
 }
 
-void loop() {
+void loop()
+{
   // Never reached - ESP32 is in deep sleep after setup()
 }
 
-void initSensor() {
-  if (!sht4.begin()) {
+void initSensor()
+{
+  if (!sht4.begin())
+  {
     Serial.println("ERROR: Could not find SHT40 sensor!");
-    while (1) delay(1);
+    sensorOk = false;
+    return;
   }
-  
+  sensorOk = true;
   Serial.println("SHT40 sensor initialized successfully");
 }
 
-void readSensorData(float &temp, float &humidity) {
-  // Perform single-shot measurement
-  sht4.read();
-  
-  // Extract values (SHT4x returns in Celsius)
+bool readSensorData(float &temp, float &humidity)
+{
+  if (!sensorOk)
+    return false;
+  if (!sht4.read())
+  {
+    Serial.println("ERROR: Failed to read SHT40 measurement");
+    return false;
+  }
   temp = sht4.getTemperature();
   humidity = sht4.getHumidity();
+  return true;
 }
 
-void drawTemperatureDisplay(float tempC) {
-  // Convert Celsius to Fahrenheit
-  float tempF = (tempC * 9.0f / 5.0f) + 32.0f;
-  
+int readBatteryPercent()
+{
+  analogSetPinAttenuation(BATTERY_PIN, ADC_11db);
+  const int32_t dividerMillivolts = analogReadMilliVolts(BATTERY_PIN);
+  if (dividerMillivolts <= 0)
+  {
+    Serial.println("ERROR: Battery voltage measurement failed or divider is disconnected");
+    return -1;
+  }
+  const int batteryMillivolts = dividerMillivolts * 2;
+  const int percent = constrain((batteryMillivolts - 3000) * 100 / 1200, 0, 100);
+  Serial.printf("Battery: %d mV (%d%%, estimated)\n", batteryMillivolts, percent);
+  return percent;
+}
+
+void drawBatteryPercent(int batteryPercent)
+{
+  char text[12];
+  if (batteryPercent < 0)
+    snprintf(text, sizeof(text), "BAT --%%");
+  else
+    snprintf(text, sizeof(text), "BAT %d%%", batteryPercent);
+  display.setFont();
+  display.setTextSize(1);
+  drawCenteredText(text, 30);
+}
+
+void drawCenteredText(const char *text, int16_t y)
+{
+  int16_t x1, y1;
+  uint16_t width, height;
+  display.getTextBounds(text, 0, y, &x1, &y1, &width, &height);
+  display.setCursor((display.width() - width) / 2 - x1, y);
+  display.print(text);
+}
+
+constexpr int scaleTop = 52;
+constexpr int scaleBottom = 285;
+
+int scalePosition(float value, float minimum, float maximum)
+{
+  const float clampedValue = constrain(value, minimum, maximum);
+  return scaleBottom - (int)((clampedValue - minimum) / (maximum - minimum) *
+                                 (scaleBottom - scaleTop) +
+                             0.5f);
+}
+
+void drawScaleBar(float value, float minimum, float maximum)
+{
+  const int barTop = scalePosition(value, minimum, maximum);
+  display.drawRect(57, scaleTop - 1, 15, scaleBottom - scaleTop + 2, GxEPD_BLACK);
+  display.fillRect(58, barTop, 13, scaleBottom - barTop, GxEPD_RED);
+}
+
+void drawTemperatureDisplay(float tempC, int batteryPercent)
+{
+  const float tempF = tempC * 9.0f / 5.0f + 32.0f;
   display.setFullWindow();
   display.firstPage();
-  
-  do {
+
+  do
+  {
     display.fillScreen(GxEPD_WHITE);
     display.setTextColor(GxEPD_BLACK);
-    
-    // Set font and draw title
-    display.setFont(&FreeSerif12pt7b);
-    display.setCursor(10, 20);
-    display.println("TEMPERATURE");
-    
-    // Set large font for temperature value
-    display.setFont(&FreeSerif18pt7b);
-    
-    // Draw Fahrenheit value and scale on the left
-    display.setCursor(5, 55);
-    display.printf("%.1f", tempF);
-    display.setCursor(70, 55);
-    display.println("F");
-    
-    // Draw Celsius value and scale on the right
-    display.setCursor(150, 55);
-    display.printf("%.1f", tempC);
-    display.setCursor(215, 55);
-    display.println("C");
-    
-    // Draw Fahrenheit scale (32-104°F = 0-40°C typical indoor range)
-    display.setFont(&FreeSerif12pt7b);
-    
-    // Left side: Fahrenheit scale (32-104°F)
-    int scaleHeight = 60;
-    int scaleX = 30;
-    int scaleStartY = 70;
-    
-    // Scale markings at 32°F (top), 68°F (middle), 104°F (bottom)
-    display.drawLine(scaleX - 5, scaleStartY, scaleX + 5, scaleStartY, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + 4);
-    display.println("32F");
-    
-    display.drawLine(scaleX - 5, scaleStartY + scaleHeight / 2, scaleX + 5, scaleStartY + scaleHeight / 2, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + scaleHeight / 2 + 4);
-    display.println("68F");
-    
-    display.drawLine(scaleX - 5, scaleStartY + scaleHeight, scaleX + 5, scaleStartY + scaleHeight, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + scaleHeight + 4);
-    display.println("104F");
-    
-    // Central bar (temperature indicator in red - will show as dark on 3-color display)
-    // Map temperature to vertical position (32-104°F)
-    if (tempF < 32) tempF = 32;
-    if (tempF > 104) tempF = 104;
-    
-    int barPosition = scaleStartY + (int)((tempF - 32.0f) / 72.0f * scaleHeight);
-    
-    // Draw vertical indicator bar (5 pixels wide, centered)
-    int barWidth = 8;
-    int barLeft = scaleX - barWidth / 2;
-    display.fillRect(barLeft, barPosition - 3, barWidth, 6, GxEPD_BLACK);
-    
-    // Right side: Celsius scale (0-40°C)
-    int scaleX2 = 220;
-    display.drawLine(scaleX2 - 5, scaleStartY, scaleX2 + 5, scaleStartY, GxEPD_BLACK);
-    display.setCursor(scaleX2 - 50, scaleStartY + 4);
-    display.println("0C");
-    
-    display.drawLine(scaleX2 - 5, scaleStartY + scaleHeight / 2, scaleX2 + 5, scaleStartY + scaleHeight / 2, GxEPD_BLACK);
-    display.setCursor(scaleX2 - 55, scaleStartY + scaleHeight / 2 + 4);
-    display.println("20C");
-    
-    display.drawLine(scaleX2 - 5, scaleStartY + scaleHeight, scaleX2 + 5, scaleStartY + scaleHeight, GxEPD_BLACK);
-    display.setCursor(scaleX2 - 55, scaleStartY + scaleHeight + 4);
-    display.println("40C");
-    
-    // Map Celsius to vertical position
-    int barPosition2;
-    if (tempC < 0) {
-      barPosition2 = scaleStartY;
-    } else if (tempC > 40) {
-      barPosition2 = scaleStartY + scaleHeight;
-    } else {
-      barPosition2 = scaleStartY + (int)(tempC / 40.0f * scaleHeight);
+    display.setTextSize(1);
+    display.setFont(&FreeMonoBold9pt7b);
+    drawCenteredText("TEMPERATURE", 14);
+    drawBatteryPercent(batteryPercent);
+
+    display.setFont();
+    display.setTextSize(2);
+    display.setCursor(15, 26);
+    display.print("F");
+    display.setCursor(100, 26);
+    display.print("C");
+
+    for (int fahrenheit = 0; fahrenheit <= 120; fahrenheit += 2)
+    {
+      int y = scalePosition(fahrenheit, tempScaleMinF, tempScaleMaxF);
+      int tickStart = fahrenheit % 20 == 0 ? 43 : fahrenheit % 10 == 0 ? 48
+                                                                       : 52;
+      display.drawLine(tickStart, y, 56, y, GxEPD_BLACK);
+      if (fahrenheit % 20 == 0)
+      {
+        int labelX = fahrenheit >= 100 ? 6 : fahrenheit >= 10 ? 18
+                                                              : 30;
+        display.setCursor(labelX, y - 7);
+        display.print(fahrenheit);
+      }
     }
-    
-    // Draw vertical indicator bar on right side
-    int barLeft2 = scaleX2 - barWidth / 2;
-    display.fillRect(barLeft2, barPosition2 - 3, barWidth, 6, GxEPD_BLACK);
-    
+    for (int celsius = -16; celsius <= 48; celsius += 2)
+    {
+      int y = scalePosition(celsius * 9.0f / 5.0f + 32.0f, tempScaleMinF, tempScaleMaxF);
+      int tickEnd = celsius % 20 == 0 ? 85 : celsius % 10 == 0 ? 80
+                                                               : 76;
+      display.drawLine(72, y, tickEnd, y, GxEPD_BLACK);
+      if (celsius % 20 == 0)
+      {
+        display.setCursor(90, y - 7);
+        display.print(celsius);
+      }
+    }
+    drawScaleBar(tempF, tempScaleMinF, tempScaleMaxF);
+    display.setTextSize(1);
   } while (display.nextPage());
 }
 
-void drawHumidityDisplay(float humidity) {
+void drawHumidityDisplay(float humidity, int batteryPercent)
+{
   display.setFullWindow();
   display.firstPage();
-  
-  do {
+
+  do
+  {
     display.fillScreen(GxEPD_WHITE);
     display.setTextColor(GxEPD_BLACK);
-    
-    // Title
-    display.setFont(&FreeSerif12pt7b);
-    display.setCursor(10, 20);
-    display.println("HUMIDITY");
-    
-    // Large humidity value
-    display.setFont(&FreeSerif18pt7b);
-    display.setCursor(60, 55);
-    display.printf("%.1f", humidity);
-    display.setCursor(160, 55);
-    display.println("%");
-    
-    // Humidity scale (0-100%)
-    int scaleHeight = 60;
-    int scaleX = 120;
-    int scaleStartY = 70;
-    
-    display.setFont(&FreeSerif12pt7b);
-    
-    // Scale markings at 0%, 50%, 100%
-    display.drawLine(scaleX - 5, scaleStartY, scaleX + 5, scaleStartY, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + 4);
-    display.println("0%");
-    
-    display.drawLine(scaleX - 5, scaleStartY + scaleHeight / 2, scaleX + 5, scaleStartY + scaleHeight / 2, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + scaleHeight / 2 + 4);
-    display.println("50%");
-    
-    display.drawLine(scaleX - 5, scaleStartY + scaleHeight, scaleX + 5, scaleStartY + scaleHeight, GxEPD_BLACK);
-    display.setCursor(scaleX + 10, scaleStartY + scaleHeight + 4);
-    display.println("100%");
-    
-    // Central bar (humidity indicator - black to distinguish from temperature mode)
-    if (humidity < 0) humidity = 0;
-    if (humidity > 100) humidity = 100;
-    
-    int barPosition = scaleStartY + (int)((100.0f - humidity) / 100.0f * scaleHeight);
-    
-    // Draw vertical indicator bar (8 pixels wide, centered)
-    int barWidth = 8;
-    int barLeft = scaleX - barWidth / 2;
-    display.fillRect(barLeft, barPosition - 3, barWidth, 6, GxEPD_BLACK);
-    
+    display.setTextSize(1);
+    display.setFont(&FreeMonoBold9pt7b);
+    drawCenteredText("HUMIDITY", 14);
+    drawBatteryPercent(batteryPercent);
+
+    display.setFont();
+    display.setTextSize(2);
+    display.setCursor(15, 26);
+    display.print("%");
+    display.setCursor(100, 26);
+    display.print("%");
+
+    for (int percent = 0; percent <= 100; percent += 2)
+    {
+      int y = scalePosition(percent, 0.0f, 100.0f);
+      int tickStart = percent % 20 == 0 ? 43 : percent % 10 == 0 ? 48
+                                                                 : 52;
+      int tickEnd = percent % 20 == 0 ? 85 : percent % 10 == 0 ? 80
+                                                               : 76;
+      display.drawLine(tickStart, y, 56, y, GxEPD_BLACK);
+      display.drawLine(72, y, tickEnd, y, GxEPD_BLACK);
+      if (percent % 20 == 0)
+      {
+        int labelX = percent >= 100 ? 6 : percent >= 10 ? 18
+                                                        : 30;
+        display.setCursor(labelX, y - 7);
+        display.print(percent);
+        display.setCursor(90, y - 7);
+        display.print(percent);
+      }
+    }
+    drawScaleBar(humidity, 0.0f, 100.0f);
+    display.setTextSize(1);
   } while (display.nextPage());
 }
 
-void setupSleep() {
+void setupSleep()
+{
   // Configure RTC GPIO for button wake-up
   // Enable RTC pull-up on button pin, disable pull-down
   rtc_gpio_init(BUTTON_PIN);
   rtc_gpio_set_direction(BUTTON_PIN, RTC_GPIO_MODE_INPUT_ONLY);
   rtc_gpio_pullup_en(BUTTON_PIN);
   rtc_gpio_pulldown_dis(BUTTON_PIN);
-  
-  // Enable external interrupt on GPIO1 (active-low)
+
+  // Enable external interrupt on D9 (active-low)
   esp_sleep_enable_ext0_wakeup(BUTTON_PIN, 0);
-  
+
   // Enable timer wake-up for 15 minutes (900 seconds)
   esp_sleep_enable_timer_wakeup(15ULL * 60ULL * 1000000ULL);
 }
