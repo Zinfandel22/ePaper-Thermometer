@@ -22,7 +22,7 @@ A battery-powered vertical thermometer with optional hygrometer display, using a
 | **Sensor** | SHT40 | I2C | D4 (SDA), D5 (SCL) |
 | **Display** | WeAct 2.9" red/black/white e-Paper 296×128 | SPI | D1 (BUSY), D2 (RST), D3 (DC), D7 (CS), D8 (CLK), D10 (DIN) |
 | **Button** | Momentary switch | GPIO (RTC) | D9 (GPIO8) → GND |
-| **Battery monitor** | Equal-resistor voltage divider | ADC | D0 (GPIO1) |
+| **Battery monitor** | 2x 330k Equal-resistor voltage divider between b+, gnd and mid to D0 | ADC | D0 (GPIO1) |
 | **Power** | 3.7V LiPo | — | BAT+, BAT— |
 
 ### Pin Connections
