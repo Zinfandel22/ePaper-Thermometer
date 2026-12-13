@@ -50,6 +50,7 @@ Button:
 
 Battery monitor (2:1 divider):
   BAT+ → resistor → D0 (GPIO1) → equal-value resistor → BAT−/GND
+  2x 330k Ohm
 ```
 
 Move the button from D0 to D9 before installing the divider. Never connect BAT+
